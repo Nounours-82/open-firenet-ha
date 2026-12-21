@@ -6,7 +6,9 @@ commands on POST /api/controls and updates its own model immediately on POST.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import time
 
 import copy
 
@@ -103,26 +105,24 @@ class FakeBridge:
     def __init__(self) -> None:
         self.state = copy.deepcopy(INITIAL_STATE)
         self.posts: list[dict] = []
-        self.extensions = []
-        self.extension_gets = 0
         self.gets = 0
         self.fail_posts = False
         self.refuse_name = False  # bridge firmware 4.0: 403 when called under a name it does not know
         self.not_ready_posts = 0  # bridge firmware 4.0: number of POSTs answered 503 "stove_not_ready"
         self.max_fan_level = 5  # firmware-side clamp, lets tests prove the device wins
         self.invalid_utf8 = False  # the state carries a byte that is not valid UTF-8
+        self.extensions: dict | None = None  # /api/extensions payload, or None for 404 (older firmware)
+        self.extensions_gets = 0
+        self.extensions_error: tuple[int, dict] | None = None  # optional (status, json) for /api/extensions
+        self.password: str | None = None  # bridge firmware 6.0: HTTP Digest password of the page and the API
+        self.locked = False  # 429: too many wrong passwords from this address
+        self.challenges = 0  # 401 answers sent
 
     def _refusal(self) -> web.Response:
         return web.json_response(
             {"ok": False, "refused": "host", "host": "stove.example.org", "ip": "192.168.1.93", "error": "refused"},
             status=403,
         )
-
-    async def _get_extensions(self, request: web.Request) -> web.Response:
-        self.extension_gets += 1
-        if self.extensions is None:
-            return web.Response(status=503)
-        return web.json_response({"extensions": self.extensions})
 
     async def _get_state(self, request: web.Request) -> web.Response:
         if self.refuse_name:
@@ -159,10 +159,54 @@ class FakeBridge:
             self.state["controls"][state_key] = value
         return web.json_response({"ok": True})
 
+    async def _get_extensions(self, request: web.Request) -> web.Response:
+        if self.refuse_name:
+            return self._refusal()
+        self.extensions_gets += 1
+        if self.extensions_error is not None:
+            status, body = self.extensions_error
+            return web.json_response(body, status=status)
+        if self.extensions is None:
+            return web.Response(status=404)
+        return web.json_response(self.extensions)
+
+    # HTTP Digest as the firmware checks it (firenet_web_auth.h): user "admin", realm "Open Firenet", MD5, qop=auth.
+    _REALM = "Open Firenet"
+
+    @staticmethod
+    def _md5(text: str) -> str:
+        return hashlib.md5(text.encode()).hexdigest()
+
+    def _digest_ok(self, request: web.Request) -> bool:
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Digest "):
+            return False
+        params = {}
+        for part in header[7:].split(","):
+            key, _, value = part.strip().partition("=")
+            params[key.lower()] = value.strip('"')
+        ha1 = self._md5(f"admin:{self._REALM}:{self.password}")
+        ha2 = self._md5(f"{request.method}:{params.get('uri', '')}")
+        expected = self._md5(f"{ha1}:{params.get('nonce')}:{params.get('nc')}:{params.get('cnonce')}:auth:{ha2}")
+        return params.get("username") == "admin" and params.get("response") == expected
+
+    @web.middleware
+    async def _auth(self, request: web.Request, handler):
+        if self.password is None:
+            return await handler(request)
+        if self.locked:
+            return web.json_response({"error": "too_many_attempts", "retry_after": 30}, status=429, headers={"Retry-After": "30"})
+        if self._digest_ok(request):
+            return await handler(request)
+        self.challenges += 1
+        nonce = self._md5(str(time.time()))
+        challenge = f'Digest realm="{self._REALM}", qop="auth", algorithm=MD5, nonce="{nonce}", opaque="x"'
+        return web.json_response({"error": "password_required"}, status=401, headers={"WWW-Authenticate": challenge})
+
     def app(self) -> web.Application:
-        app = web.Application()
-        app.router.add_get("/api/extensions", self._get_extensions)
+        app = web.Application(middlewares=[self._auth])
         app.router.add_get("/api/state", self._get_state)
+        app.router.add_get("/api/extensions", self._get_extensions)
         app.router.add_post("/api/controls", self._post_controls)
         return app
 

@@ -5,10 +5,12 @@
         "title": "Mit Open Firenet verbinden",
         "data": {
           "host": "IP-Adresse oder Hostname",
+          "password": "Passwort",
           "scan_interval": "Abfrageintervall (Sekunden)"
         },
         "data_description": {
           "host": "Beispiel: open-firenet.local oder 192.168.1.93",
+          "password": "Nur wenn der Stick eines verlangt (auf seiner Seite oder mit dem Installer festgelegt). Benutzername: admin.",
           "scan_interval": "Wie oft die Bridge abgefragt wird, in Sekunden (10–300)"
         }
       },
@@ -16,10 +18,22 @@
         "title": "Adresse des Sticks ändern",
         "description": "Geben Sie die aktuelle Adresse des Sticks ein, zum Beispiel nachdem Ihr Router ihm eine andere IP-Adresse gegeben hat. Seine Entitäten, deren Verlauf und Ihre Automatisierungen bleiben erhalten.",
         "data": {
-          "host": "IP-Adresse oder Hostname"
+          "host": "IP-Adresse oder Hostname",
+          "password": "Passwort"
         },
         "data_description": {
-          "host": "Beispiel: open-firenet.local oder 192.168.1.93"
+          "host": "Beispiel: open-firenet.local oder 192.168.1.93",
+          "password": "Leer lassen, um das gespeicherte Passwort zu behalten."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Passwort des Sticks",
+        "description": "Der Stick unter {host} verlangt ein Passwort, oder das gespeicherte wurde geändert. Geben Sie das auf dem Stick festgelegte Passwort ein (leer lassen, wenn Sie es entfernt haben).",
+        "data": {
+          "password": "Passwort"
+        },
+        "data_description": {
+          "password": "Nur wenn der Stick eines verlangt (auf seiner Seite oder mit dem Installer festgelegt). Benutzername: admin."
         }
       }
     },
@@ -27,11 +41,14 @@
       "cannot_connect": "Verbindung zum Gerät nicht möglich. Prüfe die IP-Adresse und ob das Gerät online ist.",
       "invalid_response": "Das Gerät hat geantwortet, sieht aber nicht wie eine Open Firenet Bridge aus.",
       "unknown": "Unerwarteter Fehler.",
-      "name_refused": "Der Stick antwortet nicht unter diesem Namen. Geben Sie seine IP-Adresse ein oder tragen Sie diesen Namen auf der Seite des Sticks ein (Tab Stick, Abschnitt Zugriff)."
+      "name_refused": "Der Stick antwortet nicht unter diesem Namen. Geben Sie seine IP-Adresse ein oder tragen Sie diesen Namen auf der Seite des Sticks ein (Tab Stick, Abschnitt Zugriff).",
+      "invalid_auth": "Der Stick hat das Passwort abgelehnt.",
+      "too_many_attempts": "Zu viele falsche Passwörter: Der Stick lehnt diese Adresse eine Weile ab. Versuchen Sie es in einigen Minuten erneut."
     },
     "abort": {
       "already_configured": "Dieses Gerät ist bereits konfiguriert.",
-      "reconfigure_successful": "Die Adresse wurde geändert."
+      "reconfigure_successful": "Die Adresse wurde geändert.",
+      "reauth_successful": "Das Passwort wurde gespeichert."
     }
   },
   "entity": {
@@ -84,6 +101,9 @@
       "hopper_lid": {
         "name": "Pelletbehälter-Deckel"
       },
+      "hcsr04_low_level": {
+        "name": "Niedriger Pelletstand (HC-SR04)"
+      },
       "hopper_low_level": {
         "name": "Niedriger Pelletstand"
       },
@@ -92,6 +112,9 @@
       },
       "eco_mode_possible": {
         "name": "Eco-Modus möglich"
+      },
+      "pellet_level_low": {
+        "name": "Pelletfüllstand niedrig"
       }
     },
     "fan": {
@@ -205,6 +228,9 @@
       "air_flaps_target_percent": {
         "name": "Luftklappen Sollwert"
       },
+      "hcsr04_fill_percent": {
+        "name": "Füllstand des Pelletbehälters (HC-SR04)"
+      },
       "hopper_fill_percent": {
         "name": "Füllstand des Pelletbehälters"
       },
@@ -251,6 +277,22 @@
       "error_sub": {
         "name": "Fehler-Untercode"
       },
+      "stove_warning": {
+        "name": "Warnmeldung",
+        "state": {
+          "none": "Keine Warnung",
+          "flue_gas_flap": "Rauchgasklappe offen",
+          "not_in_position": "Ofen nicht in Position",
+          "flaps_open": "Rückbrandklappe oder Rauchgasklappe offen",
+          "air_flaps_calibrating": "Luftklappen werden kalibriert",
+          "low_pressure": "Zu wenig Unterdruck",
+          "lid_or_door_open": "Pelletbehälter-Deckel oder Tür offen",
+          "door_open": "Tür offen",
+          "lid_open": "Pelletbehälter-Deckel offen",
+          "room_sensor_lost": "Raumfühler-Signal verloren",
+          "other": "Andere Warnung"
+        }
+      },
       "warning_code": {
         "name": "Warncode"
       },
@@ -259,6 +301,18 @@
       },
       "on_off_cycles": {
         "name": "Ein/Aus-Zyklen"
+      },
+      "hcsr04_distance_cm": {
+        "name": "Pelletfüllstand Abstand (HC-SR04)"
+      },
+      "pellet_level_distance_cm": {
+        "name": "Pelletfüllstand Abstand"
+      },
+      "pellet_level_level_percent": {
+        "name": "Pelletfüllstand"
+      },
+      "pellet_level_remaining_kg": {
+        "name": "Pellet-Restmenge"
       }
     },
     "time": {
@@ -386,6 +440,9 @@
   "exceptions": {
     "stove_not_ready": {
       "message": "Der Ofen ist noch nicht bereit: Der Stick wurde gerade gestartet oder ist nicht mit dem Ofen verbunden. Es wurde nichts gesendet; versuchen Sie es in einigen Sekunden erneut."
+    },
+    "auth_failed": {
+      "message": "Der Stick hat das Passwort abgelehnt. Geben Sie es in der Integration erneut ein (Erneut authentifizieren)."
     },
     "name_refused": {
       "message": "Der Stick antwortet nicht unter dem Namen {host}. Öffnen Sie seine Seite über die IP-Adresse (http://{ip}) und tragen Sie diesen Namen im Tab Stick, Abschnitt Zugriff, ein, oder richten Sie die Integration mit der IP-Adresse neu ein."

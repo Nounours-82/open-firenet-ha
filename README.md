@@ -19,7 +19,6 @@ Custom Home Assistant integration for RIKA pellet stoves controlled via the [ope
 - **Eco Mode**: a switch for the stove's eco mode, offered only when the stove says the mode is possible (it can always be switched off), and a diagnostic sensor *Eco Mode Possible*.
 - **Stoves on firmware 2.25** (e.g. SUMO, needs bridge firmware 4.9 or later, and 5.3 or later for the stove model and the counters): they take one heating time range a day, so the integration creates 14 time entities instead of 28 and refuses to copy a Home Assistant schedule that has more than one range a day.
 - **Hopper Lid Sensor**: Real-time detection when the pellet hopper lid is opened.
-- **Bridge extensions**. Enable a module on the bridge to discover its sensors on the next update. Home Assistant uses the labels, units and value types from `/api/extensions` and reads live values from `/api/state`. For example, a pellet level module can report distance, fill percentage, remaining mass and a low-level alert. Stopped modules appear as unavailable.
 - **Full Sensor Telemetry**: Room temperature, target temperature, combustion chamber temperature, board temperature, pellet consumption counters, service countdown, draft and auger RPMs, operating state, error and warning codes, and WiFi signal strength.
 - **Lifetime Counters**: ignitions and on/off cycles, as in the stove's Info menu.
 - **Thermostat Power Level**: one of the stove's thermostat settings (1 to 4), on firmware 2.25, 2.28 and 2.29 with bridge firmware 5.4.0 or later.
@@ -57,6 +56,7 @@ Copy the `custom_components/open_firenet/` directory into your Home Assistant `<
 1. In Home Assistant, go to **Settings** → **Devices & Services** → **Add Integration**.
 2. Search for **Open Firenet**.
 3. Enter the IP address or hostname of your Open Firenet bridge (e.g. `192.168.1.93` or `open-firenet.local`) and the desired poll interval (default: 30 seconds).
+4. If the bridge asks for a password (bridge firmware 6.0, set on its page or with the installer), enter it. If you set, change or remove the password later, Home Assistant asks for it again (**Reauthenticate**).
 
 ---
 
@@ -113,9 +113,17 @@ The **Firmware** entity (`update.open_firenet_firmware`) shows the firmware inst
 The **Install** button downloads the release, checks its signature and checksum, and sends it to the bridge over Wi-Fi. Things to know:
 
 - The bridge must be able to open a TCP connection back to Home Assistant (check the firewall if your bridge is on another network).
-- If you set an update password with the installer, enter it in the options of the integration.
+- If you set an update password with the installer, enter it in the options of the integration. The password of the bridge (firmware 6.0), entered when adding it, is used when the option is empty.
 - The installation is refused until the stove is switched off (standby is not enough), because the bridge restarts.
 - A bridge whose update slot is too small for the new firmware needs one USB installation with the [installer](https://github.com/openfirenet/open-firenet-installer) first; the error message says so.
+
+### Extensions
+
+Optional hardware extensions on the bridge (such as the pellet hopper level sensor) are discovered automatically from `/api/extensions` and updated from `/api/state`, without the integration needing to know each sensor ahead of time. This requires bridge firmware with extension support; older bridge firmware continues to work normally.
+
+The HC-SR04 exposes distance (cm), hopper fill (%) and a low-level alert. Without a valid echo all three entities become unavailable until the next valid measurement.
+
+If you also enable MQTT discovery on the bridge, the bridge publishes the same extension values over MQTT as well — use either this integration or MQTT discovery, not both, to avoid duplicate entities.
 
 ### Number
 | Entity ID | Name | Description | Range |
@@ -160,6 +168,7 @@ The **Install** button downloads the release, checks its signature and checksum,
 | `sensor.open_firenet_error_message` | Error Message | — | The stove's error, shown in your language, for example "Pellet tank empty". Its value is a key to use in automations: `none` without an error, `no_pellets`, `lid_open`, `door_open`, `not_ignited`, `other` for an error the integration does not know, and so on. When the stove reports several errors at once, the value is the first one and the `errors` attribute lists them all |
 | `sensor.open_firenet_error_code` | Error Code | — | Error code reported by the stove (diagnostic) |
 | `sensor.open_firenet_error_sub_code` | Error Sub-code | — | Error sub-code reported by the stove (diagnostic) |
+| `sensor.open_firenet_warning_message` | Warning Message | — | The stove's warning, shown in your language, for example "Door open" or "Flue gas flap open". Its value is a key to use in automations: `none` without a warning, `door_open`, `lid_open`, `flue_gas_flap`, `low_pressure`, `other` for a warning the integration does not know, and so on; the `warnings` attribute lists them all *(when the bridge reports warnings)* |
 | `sensor.open_firenet_warning_code` | Warning Code | — | Active warning reported by the stove (diagnostic, when the bridge reports it) |
 | `sensor.open_firenet_stove_state` | Stove State | — | State of the stove, shown in your language. Its value is a key to use in automations: `off`, `standby`, `ignition`, `flame_start`, `heating`, `cleaning`, `burn_off`, `splitlog`, `splitlog_check`, `splitlog_refuel`, `splitlog_no_refuel`, `unknown` |
 | `sensor.open_firenet_actual_heating_power` | Actual Heating Power | % | Power the stove really runs at; in comfort mode the stove sets it itself *(bridge firmware 4.2.0 or later)* |

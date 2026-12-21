@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, get_model_name
 from .coordinator import OpenFirenetCoordinator
+from .extensions import OpenFirenetExtensionEntity, register_extension_platform
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -130,22 +131,7 @@ async def async_setup_entry(
         unique_id = f"{entry.entry_id}_{description.key}"
         return registry.async_get_entity_id("binary_sensor", DOMAIN, unique_id) is not None
 
-    def _descriptions():
-        yield from BINARY_SENSOR_TYPES
-        for value in coordinator.extension_values.values():
-            if value.binary is not True:
-                continue
-            yield OpenFirenetBinarySensorDescription(
-                key=value.key,
-                name=value.name,
-                device_class=BinarySensorDeviceClass.PROBLEM if value.kind == "binary_alert" else None,
-                optional=True,
-                offered_fn=value.enabled,
-                available_fn=value.available,
-                value_fn=value.read,
-            )
-
-    offered = [description for description in _descriptions() if _offered(description)]
+    offered = [description for description in BINARY_SENSOR_TYPES if _offered(description)]
     async_add_entities(
         [OpenFirenetBinarySensor(coordinator, entry, description) for description in offered]
         + [OpenFirenetSchedulePendingSensor(coordinator, entry, SCHEDULE_PENDING)]
@@ -156,7 +142,7 @@ async def async_setup_entry(
     def _add_new_optional_entities() -> None:
         new_descriptions = [
             description
-            for description in _descriptions()
+            for description in BINARY_SENSOR_TYPES
             if description.key not in added_keys and _offered(description)
         ]
         if new_descriptions:
@@ -166,6 +152,35 @@ async def async_setup_entry(
             )
 
     entry.async_on_unload(coordinator.async_add_listener(_add_new_optional_entities))
+    register_extension_platform(
+        coordinator,
+        entry,
+        async_add_entities,
+        binary=True,
+        factory=lambda ext_s, val_s: OpenFirenetExtensionBinarySensor(coordinator, entry, ext_s, val_s),
+    )
+
+
+class OpenFirenetExtensionBinarySensor(OpenFirenetExtensionEntity, BinarySensorEntity):
+    """Binary sensor backed by a bridge extension value."""
+
+    def __init__(
+        self,
+        coordinator: OpenFirenetCoordinator,
+        entry: ConfigEntry,
+        ext_schema: dict[str, Any],
+        val_schema: dict[str, Any],
+    ) -> None:
+        super().__init__(coordinator, entry, ext_schema, val_schema)
+        self._attr_unique_id = f"{entry.entry_id}_ext_bin_{self._ext_id}_{self._val_key}"
+        self._attr_device_class = (
+            BinarySensorDeviceClass.PROBLEM if val_schema.get("kind") == "binary_alert" else None
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        val = self._raw_value()
+        return bool(val) if val is not None else None
 
 
 class OpenFirenetBinarySensor(
@@ -183,7 +198,7 @@ class OpenFirenetBinarySensor(
         super().__init__(coordinator)
         self.entity_description = description
         self._entry = entry
-        self._attr_translation_key = None if description.key.startswith("extension_") else description.key
+        self._attr_translation_key = description.key
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
 
     @property

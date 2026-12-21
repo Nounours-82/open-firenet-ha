@@ -4,18 +4,18 @@ import asyncio
 import logging
 import re
 from datetime import timedelta
+from typing import Any
 
 import aiohttp
 from homeassistant.core import HomeAssistant
 from datetime import time
 
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import BridgeRefusedName, OpenFirenetClient, StoveNotReady
+from .api import BridgeAuthFailed, BridgeRefusedName, OpenFirenetClient, StoveNotReady
 from .const import DOMAIN
-from .extensions import ExtensionValue, modules, parse_extensions
 from .schedule import (
     SLOT_COUNT,
     TooManySlots,
@@ -45,11 +45,9 @@ def _to_snake(key: str) -> str:
 
 
 class OpenFirenetCoordinator(DataUpdateCoordinator):
-    def __init__(self, hass: HomeAssistant, host: str, scan_interval: int) -> None:
+    def __init__(self, hass: HomeAssistant, host: str, scan_interval: int, password: str | None = None) -> None:
         self.host = host
-        self.extension_values: dict[str, ExtensionValue] = {}
-        self._extension_signature = None
-        self._client = OpenFirenetClient(host, async_get_clientsession(hass))
+        self._client = OpenFirenetClient(host, async_get_clientsession(hass), password)
         super().__init__(
             hass,
             _LOGGER,
@@ -58,13 +56,64 @@ class OpenFirenetCoordinator(DataUpdateCoordinator):
         )
         # Schedule times changed in Home Assistant and not sent to the stove yet: (slot index, "start" | "end") -> time.
         self._schedule_pending: dict[tuple[int, str], time] = {}
+        # Extension schemas from /api/extensions keyed by extension id.
+        self.extensions_schema: dict[str, dict[str, Any]] = {}
+        self._schema_loaded = False
+        self._schema_attempted_missing: set[tuple[str, str | None]] = set()
+
+    def _missing_schema_pairs(self, state: dict[str, Any]) -> set[tuple[str, str | None]]:
+        missing: set[tuple[str, str | None]] = set()
+        extensions = state.get("extensions")
+        if not isinstance(extensions, dict):
+            return missing
+        for ext_id, ext_state in extensions.items():
+            schema = self.extensions_schema.get(ext_id)
+            values = ext_state.get("values") if isinstance(ext_state, dict) else None
+            if schema is None:
+                if isinstance(values, dict) and values:
+                    for k in values:
+                        missing.add((ext_id, k))
+                else:
+                    missing.add((ext_id, None))
+                continue
+            if isinstance(values, dict):
+                known_keys = {v.get("key") for v in schema.get("values", []) if isinstance(v, dict)}
+                for k in values:
+                    if k not in known_keys:
+                        missing.add((ext_id, k))
+        return missing
+
+    async def _async_refresh_extensions_schema(self) -> bool:
+        try:
+            async with asyncio.timeout(10):
+                payload = await self._client.fetch_extensions()
+        except (asyncio.TimeoutError, aiohttp.ClientError, ValueError, BridgeRefusedName, BridgeAuthFailed, StoveNotReady) as err:
+            # Never fail the stove update if schema discovery fails; retry on the next poll.
+            _LOGGER.debug("Could not fetch extension schema from %s: %s", self.host, err)
+            self._schema_loaded = False
+            return False
+
+        if payload is None:
+            self.extensions_schema = {}
+        elif isinstance(payload, dict):
+            raw_exts = payload.get("extensions")
+            if isinstance(raw_exts, list):
+                self.extensions_schema = {
+                    ext["id"]: ext
+                    for ext in raw_exts
+                    if isinstance(ext, dict) and isinstance(ext.get("id"), str)
+                }
+        self._schema_loaded = True
+        return True
 
     async def _async_update_data(self) -> dict:
         try:
             async with asyncio.timeout(10):
                 state = await self._client.fetch_state()
-            await self._refresh_extensions(state)
-            return state
+        except BridgeAuthFailed as err:
+            # The bridge asks for a password this entry does not have (or no longer the right one): Home Assistant
+            # then offers to enter it ("Reauthenticate").
+            raise ConfigEntryAuthFailed(f"The bridge at {self.host} refused the password") from err
         except BridgeRefusedName as err:
             raise UpdateFailed(
                 f"The bridge does not answer under the name {err.host or self.host}. Open its page by its IP address"
@@ -76,24 +125,11 @@ class OpenFirenetCoordinator(DataUpdateCoordinator):
         except aiohttp.ClientError as err:
             raise UpdateFailed(f"Error communicating with {self.host}: {err}") from err
 
-    async def _refresh_extensions(self, state: dict) -> None:
-        """Fetch descriptions on discovery, activation or firmware change."""
-        extensions = modules(state)
-        enabled = frozenset(key for key, item in extensions.items() if item.get("enabled") is True)
-        signature = (state.get("device", {}).get("version"), enabled)
-        if not enabled:
-            self._extension_signature = None
-            return
-        if signature == self._extension_signature:
-            return
-        try:
-            values = parse_extensions(await self._client.fetch_extensions())
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            _LOGGER.debug("Could not load extension descriptions: %s", err)
-            return
-        if values:
-            self.extension_values = values
-            self._extension_signature = signature
+        missing = self._missing_schema_pairs(state)
+        if not self._schema_loaded or (missing - self._schema_attempted_missing):
+            if await self._async_refresh_extensions_schema():
+                self._schema_attempted_missing.update(missing)
+        return state
 
     async def async_set_controls(self, **kwargs) -> None:
         # A command that the bridge refuses or that cannot reach it is shown as a message, not as a raw HTTP error.
@@ -101,6 +137,8 @@ class OpenFirenetCoordinator(DataUpdateCoordinator):
             await self._client.set_controls(kwargs)
         except StoveNotReady as err:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="stove_not_ready") from err
+        except BridgeAuthFailed as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="auth_failed") from err
         except BridgeRefusedName as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

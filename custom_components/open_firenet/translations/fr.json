@@ -5,10 +5,12 @@
         "title": "Connexion à Open Firenet",
         "data": {
           "host": "Adresse IP ou nom d'hôte",
+          "password": "Mot de passe",
           "scan_interval": "Intervalle d'interrogation (secondes)"
         },
         "data_description": {
           "host": "Exemple : open-firenet.local ou 192.168.1.93",
+          "password": "Seulement si la clé en demande un (défini sur sa page ou avec l'installateur). Nom d'utilisateur : admin.",
           "scan_interval": "Fréquence de scrutation du pont, en secondes (10–300)"
         }
       },
@@ -16,10 +18,22 @@
         "title": "Changer l'adresse de la clé",
         "description": "Saisissez l'adresse actuelle de la clé, par exemple après que votre box lui a donné une autre adresse IP. Ses entités, leur historique et vos automatisations sont conservés.",
         "data": {
-          "host": "Adresse IP ou nom d'hôte"
+          "host": "Adresse IP ou nom d'hôte",
+          "password": "Mot de passe"
         },
         "data_description": {
-          "host": "Exemple : open-firenet.local ou 192.168.1.93"
+          "host": "Exemple : open-firenet.local ou 192.168.1.93",
+          "password": "Laissez vide pour garder le mot de passe enregistré."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Mot de passe de la clé",
+        "description": "La clé à l'adresse {host} demande un mot de passe, ou celui enregistré a changé. Saisissez le mot de passe défini sur la clé (laissez vide si vous l'avez supprimé).",
+        "data": {
+          "password": "Mot de passe"
+        },
+        "data_description": {
+          "password": "Seulement si la clé en demande un (défini sur sa page ou avec l'installateur). Nom d'utilisateur : admin."
         }
       }
     },
@@ -27,11 +41,14 @@
       "cannot_connect": "Impossible de se connecter à l'appareil. Vérifiez l'adresse IP et que l'appareil est allumé.",
       "invalid_response": "L'appareil a répondu mais ne semble pas être un pont Open Firenet.",
       "unknown": "Erreur inattendue.",
-      "name_refused": "La clé ne répond pas sous ce nom. Saisissez son adresse IP, ou ajoutez ce nom sur la page de la clé (onglet Clé, section Accès)."
+      "name_refused": "La clé ne répond pas sous ce nom. Saisissez son adresse IP, ou ajoutez ce nom sur la page de la clé (onglet Clé, section Accès).",
+      "invalid_auth": "La clé a refusé le mot de passe.",
+      "too_many_attempts": "Trop de mots de passe erronés : la clé refuse cette adresse pendant un moment. Réessayez dans quelques minutes."
     },
     "abort": {
       "already_configured": "Cet appareil est déjà configuré.",
-      "reconfigure_successful": "L'adresse a été modifiée."
+      "reconfigure_successful": "L'adresse a été modifiée.",
+      "reauth_successful": "Le mot de passe a été enregistré."
     }
   },
   "entity": {
@@ -84,6 +101,9 @@
       "hopper_lid": {
         "name": "Couvercle du réservoir"
       },
+      "hcsr04_low_level": {
+        "name": "Niveau bas de granulés (HC-SR04)"
+      },
       "hopper_low_level": {
         "name": "Niveau bas de granulés"
       },
@@ -92,6 +112,9 @@
       },
       "eco_mode_possible": {
         "name": "Mode éco possible"
+      },
+      "pellet_level_low": {
+        "name": "Niveau de granulés bas"
       }
     },
     "fan": {
@@ -205,6 +228,9 @@
       "air_flaps_target_percent": {
         "name": "Consigne volets d'air"
       },
+      "hcsr04_fill_percent": {
+        "name": "Remplissage de la trémie (HC-SR04)"
+      },
       "hopper_fill_percent": {
         "name": "Remplissage de la trémie"
       },
@@ -251,6 +277,22 @@
       "error_sub": {
         "name": "Sous-code d'erreur"
       },
+      "stove_warning": {
+        "name": "Message d'avertissement",
+        "state": {
+          "none": "Aucun avertissement",
+          "flue_gas_flap": "Clapet des fumées ouvert",
+          "not_in_position": "Poêle pas en position",
+          "flaps_open": "Clapet anti-retour de flamme ou clapet des fumées ouvert",
+          "air_flaps_calibrating": "Étalonnage des volets d'air",
+          "low_pressure": "Dépression insuffisante",
+          "lid_or_door_open": "Trappe du réservoir ou porte ouverte",
+          "door_open": "Porte ouverte",
+          "lid_open": "Trappe du réservoir à pellets ouverte",
+          "room_sensor_lost": "Signal de la sonde d'ambiance perdu",
+          "other": "Autre avertissement"
+        }
+      },
       "warning_code": {
         "name": "Code d'avertissement"
       },
@@ -259,6 +301,18 @@
       },
       "on_off_cycles": {
         "name": "Cycles marche/arrêt"
+      },
+      "hcsr04_distance_cm": {
+        "name": "Distance niveau de granulés (HC-SR04)"
+      },
+      "pellet_level_distance_cm": {
+        "name": "Distance niveau de granulés"
+      },
+      "pellet_level_level_percent": {
+        "name": "Niveau de granulés"
+      },
+      "pellet_level_remaining_kg": {
+        "name": "Granulés restants"
       }
     },
     "time": {
@@ -386,6 +440,9 @@
   "exceptions": {
     "stove_not_ready": {
       "message": "Le poêle n'est pas encore prêt : la clé vient de démarrer ou n'est pas reliée au poêle. Rien n'a été envoyé ; réessayez dans quelques secondes."
+    },
+    "auth_failed": {
+      "message": "La clé a refusé le mot de passe. Saisissez-le à nouveau dans l'intégration (Réauthentifier)."
     },
     "name_refused": {
       "message": "La clé ne répond pas sous le nom {host}. Ouvrez sa page par son adresse IP (http://{ip}) et ajoutez ce nom dans l'onglet Clé, section Accès, ou reconfigurez l'intégration avec l'adresse IP."
