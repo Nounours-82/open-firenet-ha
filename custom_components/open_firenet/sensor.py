@@ -25,6 +25,14 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, get_model_name
 from .coordinator import OpenFirenetCoordinator
+from .extensions import OpenFirenetExtensionEntity, register_extension_platform
+
+_EXTENSION_DEVICE_CLASSES: dict[str, SensorDeviceClass] = {
+    "distance": SensorDeviceClass.DISTANCE,
+    "mass": SensorDeviceClass.WEIGHT,
+    "temperature": SensorDeviceClass.TEMPERATURE,
+    "humidity": SensorDeviceClass.HUMIDITY,
+}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -165,6 +173,61 @@ def _stove_error_attributes(data: dict[str, Any]) -> dict[str, Any] | None:
     if keys is None:
         return None
     return {"errors": keys, "error_code": data["stove"]["error_code"]}
+
+
+# The stove's warnings, a set of bits like the error code (issue openfirenet/open-firenet#189), named with the same
+# tables as the bridge's page. Firmware 2.26 and later: the stove's own list, except 0x80, which a 2.29 stove sets
+# while its flue gas flap is open (seen on a PARO); on 2.26 / 2.27 (`version_frame` V1) the list names it "stove not in
+# position". Firmware 2.25: its own two bits, which are also the two the layouts share.
+def _warning_table(data: dict[str, Any]) -> tuple[tuple[int, str], ...]:
+    numeric_link = data.get("numeric_link")
+    if numeric_link or numeric_link is None:
+        return ((0x2, "lid_open"), (0x1, "room_sensor_lost"))
+    return (
+        (0x80, "not_in_position" if data.get("version_frame") == "V1" else "flue_gas_flap"),
+        (0x40, "flaps_open"),
+        (0x20, "air_flaps_calibrating"),
+        (0x10, "low_pressure"),
+        (0x8, "lid_or_door_open"),
+        (0x4, "door_open"),
+        (0x2, "lid_open"),
+        (0x1, "room_sensor_lost"),
+    )
+
+
+STOVE_WARNING_STATES = [
+    "none", "flue_gas_flap", "not_in_position", "flaps_open", "air_flaps_calibrating", "low_pressure",
+    "lid_or_door_open", "door_open", "lid_open", "room_sensor_lost", "other",
+]
+
+
+def stove_warnings(data: dict[str, Any]) -> list[str] | None:
+    """The keys of the warnings the stove reports, highest bit first; "other" for bits no table names."""
+    code = data.get("stove", {}).get("warning_code")
+    if code is None:
+        return None
+    table = _warning_table(data)
+    keys = [key for bit, key in table if code & bit]
+    # The lid input, for a stove that reports it without the warning.
+    if data.get("raw_sensors", {}).get("hopperLidClosed") == 0 and not {"lid_open", "lid_or_door_open"} & set(keys):
+        keys.append("lid_open")
+    if code & ~sum(bit for bit, _ in table):
+        keys.append("other")
+    return keys
+
+
+def _stove_warning(data: dict[str, Any]) -> str | None:
+    keys = stove_warnings(data)
+    if keys is None:
+        return None
+    return keys[0] if keys else "none"
+
+
+def _stove_warning_attributes(data: dict[str, Any]) -> dict[str, Any] | None:
+    keys = stove_warnings(data)
+    if keys is None:
+        return None
+    return {"warnings": keys, "warning_code": data["stove"]["warning_code"]}
 
 
 SENSOR_TYPES: tuple[OpenFirenetSensorEntityDescription, ...] = (
@@ -352,6 +415,15 @@ SENSOR_TYPES: tuple[OpenFirenetSensorEntityDescription, ...] = (
         value_fn=lambda data: data.get("stove", {}).get("error_sub"),
     ),
     OpenFirenetSensorEntityDescription(
+        key="stove_warning",
+        name="Warning Message",
+        device_class=SensorDeviceClass.ENUM,
+        options=STOVE_WARNING_STATES,
+        optional=True,
+        value_fn=_stove_warning,
+        attrs_fn=_stove_warning_attributes,
+    ),
+    OpenFirenetSensorEntityDescription(
         key="warning_code",
         name="Warning Code",
         entity_category=EntityCategory.DIAGNOSTIC,
@@ -405,29 +477,7 @@ async def async_setup_entry(
         unique_id = f"{entry.entry_id}_sensor_{description.key}"
         return registry.async_get_entity_id("sensor", DOMAIN, unique_id) is not None
 
-    def _descriptions():
-        yield from SENSOR_TYPES
-        for value in coordinator.extension_values.values():
-            if value.binary is not False:
-                continue
-            yield OpenFirenetSensorEntityDescription(
-                key=value.key,
-                name=value.name,
-                native_unit_of_measurement=value.unit,
-                state_class=SensorStateClass.MEASUREMENT,
-                device_class={
-                    "distance": SensorDeviceClass.DISTANCE,
-                    "mass": SensorDeviceClass.WEIGHT,
-                    "temperature": SensorDeviceClass.TEMPERATURE,
-                    "humidity": SensorDeviceClass.HUMIDITY,
-                }.get(value.kind),
-                optional=True,
-                offered_fn=value.enabled,
-                available_fn=value.available,
-                value_fn=value.read,
-            )
-
-    offered = [description for description in _descriptions() if _offered(description)]
+    offered = [description for description in SENSOR_TYPES if _offered(description)]
     async_add_entities([OpenFirenetSensor(coordinator, entry, description) for description in offered])
     added_keys = {description.key for description in offered}
 
@@ -435,7 +485,7 @@ async def async_setup_entry(
     def _add_new_optional_entities() -> None:
         new_descriptions = [
             description
-            for description in _descriptions()
+            for description in SENSOR_TYPES
             if description.key not in added_keys and _offered(description)
         ]
         if new_descriptions:
@@ -445,6 +495,34 @@ async def async_setup_entry(
             )
 
     entry.async_on_unload(coordinator.async_add_listener(_add_new_optional_entities))
+    register_extension_platform(
+        coordinator,
+        entry,
+        async_add_entities,
+        binary=False,
+        factory=lambda ext_s, val_s: OpenFirenetExtensionSensor(coordinator, entry, ext_s, val_s),
+    )
+
+
+class OpenFirenetExtensionSensor(OpenFirenetExtensionEntity, SensorEntity):
+    """Numeric sensor backed by a bridge extension value."""
+
+    def __init__(
+        self,
+        coordinator: OpenFirenetCoordinator,
+        entry: ConfigEntry,
+        ext_schema: dict[str, Any],
+        val_schema: dict[str, Any],
+    ) -> None:
+        super().__init__(coordinator, entry, ext_schema, val_schema)
+        self._attr_unique_id = f"{entry.entry_id}_ext_{self._ext_id}_{self._val_key}"
+        self._attr_device_class = _EXTENSION_DEVICE_CLASSES.get(val_schema.get("kind", ""))
+        self._attr_native_unit_of_measurement = val_schema.get("unit") or None
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self) -> Any:
+        return self._raw_value()
 
 
 class OpenFirenetSensor(CoordinatorEntity[OpenFirenetCoordinator], SensorEntity):
@@ -460,7 +538,7 @@ class OpenFirenetSensor(CoordinatorEntity[OpenFirenetCoordinator], SensorEntity)
         super().__init__(coordinator)
         self.entity_description = description
         self._entry = entry
-        self._attr_translation_key = None if description.key.startswith("extension_") else description.key
+        self._attr_translation_key = description.key
         self._attr_unique_id = f"{entry.entry_id}_sensor_{description.key}"
 
     @property

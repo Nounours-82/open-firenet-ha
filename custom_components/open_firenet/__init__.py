@@ -4,7 +4,7 @@ import logging
 import re
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_SCAN_INTERVAL, Platform
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_SCAN_INTERVAL, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC
@@ -12,6 +12,7 @@ from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC
 from .binary_sensor import BINARY_SENSOR_TYPES, SCHEDULE_PENDING
 from .const import CONF_MULTIAIR, DEFAULT_SCAN_INTERVAL, DOMAIN, get_model_name, is_multiair_supported
 from .coordinator import OpenFirenetCoordinator
+from .extensions import extension_unique_ids
 from .schedule import DAYS as SCHEDULE_DAYS
 from .sensor import SENSOR_TYPES
 
@@ -31,7 +32,13 @@ PLATFORMS = [
 
 
 @callback
-def _cleanup_orphaned_entities(hass: HomeAssistant, entry: ConfigEntry, multiair: bool, slots_per_day: int = 2) -> None:
+def _cleanup_orphaned_entities(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    multiair: bool,
+    slots_per_day: int = 2,
+    extensions_schema: dict | None = None,
+) -> None:
     """Remove orphaned entities from older integration versions.
 
     Isolation guarantees:
@@ -74,6 +81,8 @@ def _cleanup_orphaned_entities(hass: HomeAssistant, entry: ConfigEntry, multiair
             f"{entry.entry_id}_fan_multiair_1",
             f"{entry.entry_id}_fan_multiair_2",
         }
+    if extensions_schema:
+        valid_unique_ids |= extension_unique_ids(entry.entry_id, extensions_schema)
 
     entity_reg = er.async_get(hass)
     entries = er.async_entries_for_config_entry(entity_reg, entry.entry_id)
@@ -83,6 +92,18 @@ def _cleanup_orphaned_entities(hass: HomeAssistant, entry: ConfigEntry, multiair
         # Strict isolation check: must match our domain and config entry
         if reg_entry.platform != DOMAIN or reg_entry.config_entry_id != entry.entry_id:
             continue
+
+        # Earlier fork builds used dotted extension IDs. Keep entity IDs and user customizations.
+        prefix = "extension_" if reg_entry.domain == "binary_sensor" else "sensor_extension_"
+        old_prefix = f"{entry.entry_id}_{prefix}"
+        if reg_entry.unique_id.startswith(old_prefix):
+            module, sep, field = reg_entry.unique_id[len(old_prefix):].partition(".")
+            if sep and module and field:
+                target = "ext_bin" if reg_entry.domain == "binary_sensor" else "ext"
+                new_id = f"{entry.entry_id}_{target}_{module}_{field}"
+                if new_id in valid_unique_ids and not entity_reg.async_get_entity_id(reg_entry.domain, DOMAIN, new_id):
+                    entity_reg.async_update_entity(reg_entry.entity_id, new_unique_id=new_id)
+                continue
 
         if reg_entry.unique_id not in valid_unique_ids:
             _LOGGER.info(
@@ -153,6 +174,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass,
         host=entry.data[CONF_HOST],
         scan_interval=entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+        password=entry.data.get(CONF_PASSWORD) or None,
     )
     await coordinator.async_config_entry_first_refresh()
 
@@ -162,6 +184,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry,
         is_multiair_supported(coordinator.data, entry.options.get(CONF_MULTIAIR, False)),
         coordinator.data.get("schedule_slots_per_day", 2),
+        coordinator.extensions_schema,
     )
 
     # Ensure device registry reflects current stove model and versions
